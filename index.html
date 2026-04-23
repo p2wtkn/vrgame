@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>The IT Logic Architect - Smart Cargo System</title>
+  <script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
+  <script src="https://unpkg.com/aframe-environment-component@1.3.2/dist/aframe-environment-component.min.js"></script>
+
+  <script>
+    /* =============================================================
+     *  WEB AUDIO API - Sound Effects (no external files needed)
+     * ============================================================= */
+    let audioCtx = null;
+    function aud() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    }
+    function tone(f, dur, type) {
+      try {
+        const o = aud().createOscillator(), g = aud().createGain();
+        o.type = type || 'sine'; o.frequency.value = f;
+        o.connect(g); g.connect(aud().destination);
+        o.start(); g.gain.exponentialRampToValueAtTime(0.00001, aud().currentTime + dur);
+        o.stop(aud().currentTime + dur);
+      } catch(e) {}
+    }
+    function sfxClick()   { tone(900, 0.08, 'sine'); }
+    function sfxCorrect() { tone(600, 0.12, 'sine'); setTimeout(()=>tone(900,0.15,'sine'), 120); }
+    function sfxError()   { tone(200, 0.4, 'square'); setTimeout(()=>tone(150,0.5,'square'), 250); }
+    function sfxWin()     { tone(500,0.15,'square'); setTimeout(()=>tone(700,0.15,'square'),150); setTimeout(()=>tone(1000,0.4,'square'),300); }
+
+    /* =============================================================
+     *  GAME MANAGER - Central state object
+     * ============================================================= */
+    const GM = {
+      stage: 0,
+
+      // Stage 1: Analysis (sort cubes into bins)
+      selectedCube: null,       // Currently selected cube element
+      cubesPlaced: 0,           // How many correct placements
+      BINS: {                   // cube-id -> correct bin-id
+        'cube-cargo':   'bin-input',
+        'cube-weight':  'bin-input',
+        'cube-sensor':  'bin-input',
+        'cube-sorting': 'bin-process',
+        'cube-list':    'bin-output',
+        'cube-report':  'bin-output'
+      },
+
+      // Stage 2: Planning (flowchart sequence)
+      flowFilled: 0,
+      FLOW: ['blk-start','blk-scan','blk-decide','blk-store','blk-end'],
+
+      // Stage 3: Implementation (portal code sequence)
+      codeStep: 0,
+      CODE: ['port-blue','port-yellow','port-red'],
+
+      // Stage 4: Testing (run test then debug)
+      testItemIndex: 0,
+      debugMode: false
+    };
+
+    /* =============================================================
+     *  UI HELPERS
+     * ============================================================= */
+    function setUI(t)  { const e=document.querySelector('#ui-text');  if(e) e.setAttribute('text','value',t); }
+    function setHUD(t) { const e=document.querySelector('#hud-text'); if(e) e.setAttribute('text','value',t); }
+
+    /* =============================================================
+     *  STAGE VISIBILITY MANAGEMENT
+     *  Moves hidden stages to y=-100 and strips .clickable
+     * ============================================================= */
+    function hideAll() {
+      ['stage-1','stage-2','stage-3','stage-4','overlay-win'].forEach(id => {
+        const el = document.querySelector('#'+id);
+        if (!el) return;
+        el.setAttribute('position','0 -100 0');
+        el.setAttribute('visible', false);
+        el.querySelectorAll('.clickable').forEach(c => c.classList.remove('clickable'));
+      });
+    }
+    function showStage(id) {
+      const el = document.querySelector('#'+id);
+      if (!el) return;
+      el.setAttribute('position','0 0 0');
+      el.setAttribute('visible', true);
+      el.querySelectorAll('[data-click]').forEach(c => c.classList.add('clickable'));
+    }
+
+    /* =============================================================
+     *  GO TO STAGE - Main transition function
+     * ============================================================= */
+    function goTo(n) {
+      GM.stage = n;
+      hideAll();
+
+      switch(n) {
+        case 1:
+          GM.selectedCube = null;
+          GM.cubesPlaced = 0;
+          // Reset all cubes visibility
+          document.querySelectorAll('.s1-cube').forEach(c => {
+            c.setAttribute('visible', true);
+            c.setAttribute('material', 'color', c.dataset.origColor || '#448');
+          });
+          showStage('stage-1');
+          setHUD('Stage 1/4 : Analysis');
+          setUI(
+            'Smart Cargo System - OFFLINE\n\n' +
+            'Step 1: Analyze the data.\n' +
+            'Sort the 6 data cubes into\n' +
+            'the correct bins:\n\n' +
+            'INPUT / PROCESS / OUTPUT\n\n' +
+            'Click a cube, then click a bin.\n' +
+            'Placed: 0 / 6'
+          );
+          break;
+
+        case 2:
+          GM.flowFilled = 0;
+          // Reset flow slots and blocks
+          document.querySelectorAll('.s2-slot-label').forEach(s => s.setAttribute('text','value','[ ? ]'));
+          document.querySelectorAll('.s2-block').forEach(b => {
+            b.setAttribute('visible', true);
+            b.setAttribute('material','color', b.dataset.origColor || '#336');
+          });
+          showStage('stage-2');
+          setHUD('Stage 2/4 : Planning');
+          setUI(
+            'Step 2: Create the Algorithm.\n\n' +
+            'Build the flowchart by clicking\n' +
+            'blocks in the correct order:\n\n' +
+            'Start >> Scan >> Decide >>\n' +
+            'Store >> End\n\n' +
+            'Filled: 0 / 5'
+          );
+          break;
+
+        case 3:
+          GM.codeStep = 0;
+          // Reset portals
+          document.querySelectorAll('.s3-portal').forEach(p => {
+            p.setAttribute('material','color', p.dataset.origColor);
+            p.setAttribute('material','emissive', p.dataset.origColor);
+          });
+          showStage('stage-3');
+          setHUD('Stage 3/4 : Implementation');
+          setUI(
+            'Step 3: Write the Code.\n\n' +
+            'Activate the Data Portals\n' +
+            'in the correct sequence:\n\n' +
+            'BLUE (Scan) >> YELLOW (Decide)\n' +
+            '>> RED (Store)\n\n' +
+            'Code entered: 0 / 3'
+          );
+          break;
+
+        case 4:
+          GM.testItemIndex = 0;
+          GM.debugMode = false;
+          // Reset item indicators
+          for(let i=1;i<=3;i++){
+            const ind = document.querySelector('#test-item-'+i);
+            if(ind) ind.setAttribute('material','color','#555');
+          }
+          // Hide debug panel
+          const dp = document.querySelector('#debug-panel');
+          if(dp) { dp.setAttribute('visible',false); dp.querySelectorAll('.clickable').forEach(c=>c.classList.remove('clickable')); }
+          // Show run button
+          const rb = document.querySelector('#run-test-btn');
+          if(rb) { rb.setAttribute('visible',true); rb.classList.add('clickable'); }
+          showStage('stage-4');
+          setHUD('Stage 4/4 : Testing');
+          setUI(
+            'Step 4: Test the System.\n\n' +
+            'Run the cargo sorter and\n' +
+            'verify all items pass.\n\n' +
+            'Press RUN TEST to begin\n' +
+            'the diagnostic sequence.'
+          );
+          break;
+
+        case 99: // WIN
+          showStage('overlay-win');
+          setHUD('MISSION COMPLETE');
+          setUI('All 4 IT steps completed!\nThe Smart Cargo System\nis fully operational.');
+          document.querySelector('#room-light')?.setAttribute('light','color:#50fa7b; intensity:2');
+          sfxWin();
+          break;
+      }
+    }
+
+    /* =============================================================
+     *  STAGE 4: TEST SEQUENCE RUNNER
+     * ============================================================= */
+    function runTestSequence() {
+      const rb = document.querySelector('#run-test-btn');
+      if(rb){ rb.setAttribute('visible',false); rb.classList.remove('clickable'); }
+
+      let delay = 0;
+      // Item 1: PASS
+      delay += 1200;
+      setTimeout(()=>{
+        document.querySelector('#test-item-1')?.setAttribute('material','color','#50fa7b');
+        sfxCorrect();
+        setUI('Testing Item 1: Standard Cargo\n\nResult: PASS\n\nScanning next item...');
+      }, delay);
+
+      // Item 2: PASS
+      delay += 1500;
+      setTimeout(()=>{
+        document.querySelector('#test-item-2')?.setAttribute('material','color','#50fa7b');
+        sfxCorrect();
+        setUI('Testing Item 2: Heavy Cargo\n\nResult: PASS\n\nScanning next item...');
+      }, delay);
+
+      // Item 3: FAIL!
+      delay += 1500;
+      setTimeout(()=>{
+        document.querySelector('#test-item-3')?.setAttribute('material','color','#ff0000');
+        sfxError();
+        GM.debugMode = true;
+        setUI('Testing Item 3: ???\n\n[!] ERROR: Unknown Data Type!\n\nSystem cannot classify.\nFind the Debug Panel\nand apply the correct fix!');
+        // Show debug panel
+        const dp = document.querySelector('#debug-panel');
+        if(dp){
+          dp.setAttribute('visible',true);
+          dp.querySelectorAll('[data-click]').forEach(c=>c.classList.add('clickable'));
+        }
+      }, delay);
+    }
+
+    /* =============================================================
+     *  RESTART
+     * ============================================================= */
+    function restart() {
+      document.querySelector('#room-light')?.setAttribute('light','color:#0af; intensity:0.6');
+      goTo(1);
+    }
+
+    /* =============================================================
+     *  A-FRAME COMPONENTS
+     * ============================================================= */
+
+    // Universal hover scale effect
+    AFRAME.registerComponent('hover-fx', {
+      init: function() {
+        this.orig = null;
+        this.el.addEventListener('mouseenter', ()=>{
+          if(!this.el.classList.contains('clickable')) return;
+          const s = this.el.getAttribute('scale')||{x:1,y:1,z:1};
+          this.orig = {x:s.x, y:s.y, z:s.z};
+          this.el.setAttribute('scale',{x:s.x*1.12, y:s.y*1.12, z:s.z*1.12});
+        });
+        this.el.addEventListener('mouseleave', ()=>{
+          if(this.orig) this.el.setAttribute('scale', this.orig);
+          this.orig = null;
+        });
+      }
+    });
+
+    // ---- STAGE 1: Cube selection ----
+    AFRAME.registerComponent('cube-select', {
+      init: function() {
+        this.el.addEventListener('click', ()=>{
+          if(GM.stage!==1) return;
+          sfxClick();
+          // Deselect previous
+          if(GM.selectedCube && GM.selectedCube !== this.el) {
+            GM.selectedCube.setAttribute('material','emissiveIntensity', 0.1);
+          }
+          GM.selectedCube = this.el;
+          this.el.setAttribute('material','emissiveIntensity', 0.8);
+          setUI(
+            'Selected: ' + this.el.dataset.label + '\n\n' +
+            'Now click the correct bin:\n' +
+            'INPUT / PROCESS / OUTPUT\n\n' +
+            'Placed: ' + GM.cubesPlaced + ' / 6'
+          );
+        });
+      }
+    });
+
+    // ---- STAGE 1: Bin placement ----
+    AFRAME.registerComponent('bin-drop', {
+      init: function() {
+        this.el.addEventListener('click', ()=>{
+          if(GM.stage!==1 || !GM.selectedCube) return;
+          const cubeId = GM.selectedCube.id;
+          const binId = this.el.id;
+          const correct = GM.BINS[cubeId];
+
+          if(correct === binId) {
+            // Correct placement
+            sfxCorrect();
+            GM.selectedCube.setAttribute('visible', false);
+            GM.selectedCube.classList.remove('clickable');
+            GM.selectedCube = null;
+            GM.cubesPlaced++;
+            setUI(
+              'Correct!\n\n' +
+              'Placed: ' + GM.cubesPlaced + ' / 6\n\n' +
+              (GM.cubesPlaced < 6 ? 'Click the next cube.' : 'All sorted! Loading Stage 2...')
+            );
+            if(GM.cubesPlaced >= 6) {
+              setTimeout(()=> goTo(2), 1500);
+            }
+          } else {
+            // Wrong bin
+            sfxError();
+            GM.selectedCube.setAttribute('material','emissiveIntensity', 0.1);
+            GM.selectedCube = null;
+            setUI(
+              'Wrong bin! Try again.\n\n' +
+              'Think about whether this data\n' +
+              'is Input, Process, or Output.\n\n' +
+              'Placed: ' + GM.cubesPlaced + ' / 6'
+            );
+          }
+        });
+      }
+    });
+
+    // ---- STAGE 2: Flowchart block click ----
+    AFRAME.registerComponent('flow-select', {
+      init: function() {
+        this.el.addEventListener('click', ()=>{
+          if(GM.stage!==2) return;
+          sfxClick();
+          const expected = GM.FLOW[GM.flowFilled];
+          if(this.el.id === expected) {
+            // Correct block in sequence
+            sfxCorrect();
+            GM.flowFilled++;
+            this.el.setAttribute('material','color','#50fa7b');
+            this.el.setAttribute('material','emissive','#50fa7b');
+            this.el.classList.remove('clickable');
+            // Fill slot label
+            const slot = document.querySelector('#flow-slot-'+GM.flowFilled);
+            if(slot) slot.setAttribute('text','value', this.el.dataset.label);
+            setUI(
+              'Step 2: Planning\n\n' +
+              'Block "' + this.el.dataset.label + '" placed!\n\n' +
+              'Filled: ' + GM.flowFilled + ' / 5\n\n' +
+              (GM.flowFilled<5 ? 'Select the next block.' : 'Flowchart complete!')
+            );
+            if(GM.flowFilled >= 5) {
+              setTimeout(()=> goTo(3), 1500);
+            }
+          } else {
+            sfxError();
+            setUI(
+              'Wrong block!\n\n' +
+              'Think about the logical\n' +
+              'order of operations.\n\n' +
+              'Filled: ' + GM.flowFilled + ' / 5'
+            );
+          }
+        });
+      }
+    });
+
+    // ---- STAGE 3: Portal code click ----
+    AFRAME.registerComponent('portal-click', {
+      init: function() {
+        this.el.addEventListener('click', ()=>{
+          if(GM.stage!==3) return;
+          sfxClick();
+          const expected = GM.CODE[GM.codeStep];
+          if(this.el.id === expected) {
+            sfxCorrect();
+            GM.codeStep++;
+            this.el.setAttribute('material','color','#50fa7b');
+            this.el.setAttribute('material','emissive','#50fa7b');
+            this.el.classList.remove('clickable');
+            setUI(
+              'Step 3: Implementation\n\n' +
+              'Portal activated!\n\n' +
+              'Code entered: ' + GM.codeStep + ' / 3\n\n' +
+              (GM.codeStep<3 ? 'Activate the next portal.' : 'Code uploaded! Loading Test...')
+            );
+            if(GM.codeStep >= 3) {
+              setTimeout(()=> goTo(4), 1500);
+            }
+          } else {
+            sfxError();
+            setUI(
+              'Wrong portal!\n\n' +
+              'Follow the algorithm:\n' +
+              'Scan >> Decide >> Store\n\n' +
+              'Code entered: ' + GM.codeStep + ' / 3'
+            );
+          }
+        });
+      }
+    });
+
+    // ---- STAGE 4: Run test button ----
+    AFRAME.registerComponent('run-test', {
+      init: function() {
+        this.el.addEventListener('click', ()=>{
+          if(GM.stage!==4) return;
+          sfxClick();
+          runTestSequence();
+        });
+      }
+    });
+
+    // ---- STAGE 4: Debug fix option ----
+    AFRAME.registerComponent('debug-fix', {
+      schema: { correct: {type:'boolean', default: false} },
+      init: function() {
+        this.el.addEventListener('click', ()=>{
+          if(GM.stage!==4 || !GM.debugMode) return;
+          sfxClick();
+          if(this.data.correct) {
+            sfxCorrect();
+            // Fix applied!
+            document.querySelector('#test-item-3')?.setAttribute('material','color','#50fa7b');
+            setUI('Bug Fixed!\n\nError Handling added.\nAll items now pass.\n\nSystem Restored!');
+            // Hide debug panel
+            const dp = document.querySelector('#debug-panel');
+            if(dp){ dp.setAttribute('visible',false); dp.querySelectorAll('.clickable').forEach(c=>c.classList.remove('clickable')); }
+            setTimeout(()=> goTo(99), 2000);
+          } else {
+            sfxError();
+            setUI('Wrong fix!\n\nThat would not handle\nthe unknown data type.\n\nTry another option.');
+          }
+        });
+      }
+    });
+
+    // ---- Restart button ----
+    AFRAME.registerComponent('restart-btn', {
+      init: function() {
+        this.el.addEventListener('click', ()=>{
+          sfxClick();
+          restart();
+        });
+      }
+    });
+
+    /* =============================================================
+     *  BOOT
+     * ============================================================= */
+    window.addEventListener('DOMContentLoaded', ()=>{
+      const sc = document.querySelector('a-scene');
+      const boot = ()=> restart();
+      if(sc.hasLoaded) boot(); else sc.addEventListener('loaded', boot);
+    });
+  </script>
+</head>
+
+<body>
+  <a-scene environment="preset: tron; groundColor: #0a0020; skyColor: #050010; grid: cross; gridColor: #1a0a3a">
+
+    <!-- ==================== ASSETS ==================== -->
+    <a-assets timeout="15000">
+      <a-asset-item id="city-model" src="https://cdn.aframe.io/test-models/models/virtual_city/model.gltf"></a-asset-item>
+    </a-assets>
+
+    <!-- ==================== CAMERA + CURSOR + HUD ==================== -->
+    <a-entity id="rig" position="0 1.6 0">
+      <a-camera look-controls wasd-controls="enabled:false">
+
+        <!-- Fuse cursor ring -->
+        <a-entity cursor="fuse:true; fuseTimeout:1500"
+          raycaster="objects:.clickable; far:20"
+          position="0 0 -1"
+          geometry="primitive:ring; radiusInner:0.015; radiusOuter:0.025"
+          material="color:#0ff; shader:flat"
+          animation__fuse="property:scale; startEvents:fusing; easing:easeInCubic; dur:1500; from:1 1 1; to:0.1 0.1 0.1"
+          animation__leave="property:scale; startEvents:mouseleave; easing:easeOutCubic; dur:400; to:1 1 1">
+        </a-entity>
+
+        <!-- HUD: Stage indicator (top-left) -->
+        <a-entity id="hud-text" position="-0.42 0.34 -1"
+          text="value:Loading...; color:#0ff; align:left; width:0.75">
+        </a-entity>
+
+        <!-- HUD: Instruction panel (center-top) -->
+        <a-plane position="0 0.26 -1.015" width="0.98" height="0.36"
+          material="color:#0af; opacity:0.4; shader:flat"></a-plane>
+        <a-plane position="0 0.26 -1.01" width="0.96" height="0.34"
+          material="color:#080818; opacity:0.9; shader:flat"></a-plane>
+        <a-entity id="ui-text" position="0 0.26 -1"
+          text="value:Initialising...; color:#eee; align:center; width:0.88; wrapCount:40">
+        </a-entity>
+      </a-camera>
+    </a-entity>
+
+    <!-- ==================== LIGHTING ==================== -->
+    <a-light type="ambient" color="#446" intensity="0.5"></a-light>
+    <a-light id="room-light" type="point" position="0 4 -3" color="#0af" intensity="0.6"></a-light>
+    <a-light type="point" position="-3 2 1" color="#60f" intensity="0.3"></a-light>
+
+    <!-- ==================== DECORATIVE BACKGROUND ==================== -->
+    <a-entity gltf-model="#city-model" position="0 -1.5 -18" scale="0.4 0.4 0.4" rotation="0 180 0"></a-entity>
+    <a-torus position="0 0.05 -4" rotation="90 0 0" radius="5" radius-tubular="0.015"
+      material="color:#0af; emissive:#0af; emissiveIntensity:0.5; shader:flat"></a-torus>
+
+
+    <!-- ================================================================ -->
+    <!-- ========================= STAGE 1: ANALYSIS ==================== -->
+    <!-- ================================================================ -->
+    <a-entity id="stage-1" visible="false" position="0 -100 0">
+
+      <!-- === 6 DATA CUBES (top area) === -->
+      <!-- Row 1 -->
+      <a-box id="cube-cargo" class="clickable s1-cube" data-click="1" data-label="Cargo ID" data-orig-color="#2244aa"
+        cube-select hover-fx
+        position="-2.2 2.3 -4" width="0.55" height="0.55" depth="0.55"
+        material="color:#2244aa; emissive:#2244aa; emissiveIntensity:0.1">
+        <a-text value="Cargo ID" align="center" position="0 0 0.28" width="2.2" color="#fff"></a-text>
+        <a-text value="Cargo ID" align="center" position="0 0 -0.28" rotation="0 180 0" width="2.2" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="cube-sorting" class="clickable s1-cube" data-click="1" data-label="Sorting" data-orig-color="#aa4422"
+        cube-select hover-fx
+        position="0 2.3 -4" width="0.55" height="0.55" depth="0.55"
+        material="color:#aa4422; emissive:#aa4422; emissiveIntensity:0.1">
+        <a-text value="Sorting\nby Type" align="center" position="0 0 0.28" width="2" color="#fff"></a-text>
+        <a-text value="Sorting\nby Type" align="center" position="0 0 -0.28" rotation="0 180 0" width="2" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="cube-sensor" class="clickable s1-cube" data-click="1" data-label="Sensor Data" data-orig-color="#2244aa"
+        cube-select hover-fx
+        position="2.2 2.3 -4" width="0.55" height="0.55" depth="0.55"
+        material="color:#2244aa; emissive:#2244aa; emissiveIntensity:0.1">
+        <a-text value="Sensor\nData" align="center" position="0 0 0.28" width="2" color="#fff"></a-text>
+        <a-text value="Sensor\nData" align="center" position="0 0 -0.28" rotation="0 180 0" width="2" color="#fff"></a-text>
+      </a-box>
+
+      <!-- Row 2 -->
+      <a-box id="cube-report" class="clickable s1-cube" data-click="1" data-label="Status Report" data-orig-color="#22aa44"
+        cube-select hover-fx
+        position="-2.2 1.4 -4" width="0.55" height="0.55" depth="0.55"
+        material="color:#22aa44; emissive:#22aa44; emissiveIntensity:0.1">
+        <a-text value="Status\nReport" align="center" position="0 0 0.28" width="2" color="#fff"></a-text>
+        <a-text value="Status\nReport" align="center" position="0 0 -0.28" rotation="0 180 0" width="2" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="cube-weight" class="clickable s1-cube" data-click="1" data-label="Weight" data-orig-color="#2244aa"
+        cube-select hover-fx
+        position="0 1.4 -4" width="0.55" height="0.55" depth="0.55"
+        material="color:#2244aa; emissive:#2244aa; emissiveIntensity:0.1">
+        <a-text value="Weight" align="center" position="0 0 0.28" width="2.2" color="#fff"></a-text>
+        <a-text value="Weight" align="center" position="0 0 -0.28" rotation="0 180 0" width="2.2" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="cube-list" class="clickable s1-cube" data-click="1" data-label="Inventory List" data-orig-color="#22aa44"
+        cube-select hover-fx
+        position="2.2 1.4 -4" width="0.55" height="0.55" depth="0.55"
+        material="color:#22aa44; emissive:#22aa44; emissiveIntensity:0.1">
+        <a-text value="Inventory\nList" align="center" position="0 0 0.28" width="2" color="#fff"></a-text>
+        <a-text value="Inventory\nList" align="center" position="0 0 -0.28" rotation="0 180 0" width="2" color="#fff"></a-text>
+      </a-box>
+
+      <!-- === 3 BINS (bottom area) === -->
+      <a-box id="bin-input" class="clickable" data-click="1"
+        bin-drop hover-fx
+        position="-2 0.4 -3" width="1.3" height="0.7" depth="0.8"
+        material="color:#0055aa; emissive:#0055aa; emissiveIntensity:0.2">
+        <a-text value="INPUT" align="center" position="0 0.36 0" rotation="-90 0 0" width="4" color="#0af"></a-text>
+        <a-text value="INPUT" align="center" position="0 0 0.41" width="3" color="#0af"></a-text>
+      </a-box>
+
+      <a-box id="bin-process" class="clickable" data-click="1"
+        bin-drop hover-fx
+        position="0 0.4 -3" width="1.3" height="0.7" depth="0.8"
+        material="color:#aa5500; emissive:#aa5500; emissiveIntensity:0.2">
+        <a-text value="PROCESS" align="center" position="0 0.36 0" rotation="-90 0 0" width="4" color="#fa0"></a-text>
+        <a-text value="PROCESS" align="center" position="0 0 0.41" width="3" color="#fa0"></a-text>
+      </a-box>
+
+      <a-box id="bin-output" class="clickable" data-click="1"
+        bin-drop hover-fx
+        position="2 0.4 -3" width="1.3" height="0.7" depth="0.8"
+        material="color:#00aa44; emissive:#00aa44; emissiveIntensity:0.2">
+        <a-text value="OUTPUT" align="center" position="0 0.36 0" rotation="-90 0 0" width="4" color="#0fa"></a-text>
+        <a-text value="OUTPUT" align="center" position="0 0 0.41" width="3" color="#0fa"></a-text>
+      </a-box>
+    </a-entity>
+
+
+    <!-- ================================================================ -->
+    <!-- ======================== STAGE 2: PLANNING ===================== -->
+    <!-- ================================================================ -->
+    <a-entity id="stage-2" visible="false" position="0 -100 0">
+
+      <!-- === FLOWCHART SLOTS (top wall) === -->
+      <a-plane position="0 2.8 -5" width="7" height="1.2"
+        material="color:#080818; opacity:0.85; shader:flat"></a-plane>
+      <a-text value="FLOWCHART - Build the Algorithm" position="0 3.3 -4.9"
+        align="center" color="#0ff" width="4"></a-text>
+
+      <!-- 5 Slots -->
+      <a-plane position="-2.8 2.6 -4.9" width="1" height="0.6"
+        material="color:#222; emissive:#0af; emissiveIntensity:0.15"></a-plane>
+      <a-text id="flow-slot-1" class="s2-slot-label" position="-2.8 2.6 -4.85" align="center"
+        text="value:[ ? ]; color:#0ff; width:2.5"></a-text>
+
+      <a-text value=">>" position="-1.8 2.6 -4.85" align="center" color="#0ff" width="2"></a-text>
+
+      <a-plane position="-1.2 2.6 -4.9" width="1" height="0.6"
+        material="color:#222; emissive:#0af; emissiveIntensity:0.15"></a-plane>
+      <a-text id="flow-slot-2" class="s2-slot-label" position="-1.2 2.6 -4.85" align="center"
+        text="value:[ ? ]; color:#0ff; width:2.5"></a-text>
+
+      <a-text value=">>" position="-0.2 2.6 -4.85" align="center" color="#0ff" width="2"></a-text>
+
+      <a-plane position="0.4 2.6 -4.9" width="1" height="0.6"
+        material="color:#222; emissive:#0af; emissiveIntensity:0.15"></a-plane>
+      <a-text id="flow-slot-3" class="s2-slot-label" position="0.4 2.6 -4.85" align="center"
+        text="value:[ ? ]; color:#0ff; width:2.5"></a-text>
+
+      <a-text value=">>" position="1.4 2.6 -4.85" align="center" color="#0ff" width="2"></a-text>
+
+      <a-plane position="2 2.6 -4.9" width="1" height="0.6"
+        material="color:#222; emissive:#0af; emissiveIntensity:0.15"></a-plane>
+      <a-text id="flow-slot-4" class="s2-slot-label" position="2 2.6 -4.85" align="center"
+        text="value:[ ? ]; color:#0ff; width:2.5"></a-text>
+
+      <a-text value=">>" position="2.9 2.6 -4.85" align="center" color="#0ff" width="2"></a-text>
+
+      <a-plane position="3.4 2.6 -4.9" width="1" height="0.6"
+        material="color:#222; emissive:#0af; emissiveIntensity:0.15"></a-plane>
+      <a-text id="flow-slot-5" class="s2-slot-label" position="3.4 2.6 -4.85" align="center"
+        text="value:[ ? ]; color:#0ff; width:2.5"></a-text>
+
+      <!-- === 6 CHOOSEABLE BLOCKS (bottom row, shuffled) === -->
+      <a-box id="blk-decide" class="clickable s2-block" data-click="1" data-label="Is Heavy?" data-orig-color="#aa8800"
+        flow-select hover-fx
+        position="-2.5 1 -4" width="1" height="0.5" depth="0.15"
+        material="color:#aa8800; emissive:#aa8800; emissiveIntensity:0.2">
+        <a-text value="Is Heavy?" align="center" position="0 0 0.08" width="3" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="blk-end" class="clickable s2-block" data-click="1" data-label="End" data-orig-color="#336"
+        flow-select hover-fx
+        position="-1 1 -4" width="1" height="0.5" depth="0.15"
+        material="color:#336; emissive:#336; emissiveIntensity:0.2">
+        <a-text value="End" align="center" position="0 0 0.08" width="3" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="blk-store" class="clickable s2-block" data-click="1" data-label="Store A/B" data-orig-color="#336"
+        flow-select hover-fx
+        position="0.5 1 -4" width="1" height="0.5" depth="0.15"
+        material="color:#336; emissive:#336; emissiveIntensity:0.2">
+        <a-text value="Store A/B" align="center" position="0 0 0.08" width="3" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="blk-start" class="clickable s2-block" data-click="1" data-label="Start" data-orig-color="#336"
+        flow-select hover-fx
+        position="2 1 -4" width="1" height="0.5" depth="0.15"
+        material="color:#336; emissive:#336; emissiveIntensity:0.2">
+        <a-text value="Start" align="center" position="0 0 0.08" width="3" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="blk-scan" class="clickable s2-block" data-click="1" data-label="Scan Item" data-orig-color="#336"
+        flow-select hover-fx
+        position="-2.5 0.3 -4" width="1" height="0.5" depth="0.15"
+        material="color:#336; emissive:#336; emissiveIntensity:0.2">
+        <a-text value="Scan Item" align="center" position="0 0 0.08" width="3" color="#fff"></a-text>
+      </a-box>
+
+      <!-- Decoy block -->
+      <a-box id="blk-delete" class="clickable s2-block" data-click="1" data-label="Delete All" data-orig-color="#600"
+        flow-select hover-fx
+        position="-1 0.3 -4" width="1" height="0.5" depth="0.15"
+        material="color:#600; emissive:#600; emissiveIntensity:0.2">
+        <a-text value="Delete All" align="center" position="0 0 0.08" width="3" color="#f55"></a-text>
+      </a-box>
+    </a-entity>
+
+
+    <!-- ================================================================ -->
+    <!-- =================== STAGE 3: IMPLEMENTATION ==================== -->
+    <!-- ================================================================ -->
+    <a-entity id="stage-3" visible="false" position="0 -100 0">
+
+      <!-- Console backdrop -->
+      <a-box position="0 1.2 -3.5" width="4.5" height="2.2" depth="0.2"
+        material="color:#111; emissive:#222; emissiveIntensity:0.15"></a-box>
+      <a-text value="CODE CONSOLE - Activate Portals" position="0 2.2 -3.3"
+        align="center" color="#0ff" width="3.5"></a-text>
+      <a-text value="Sequence: BLUE >> YELLOW >> RED" position="0 1.9 -3.3"
+        align="center" color="#888" width="3"></a-text>
+
+      <!-- BLUE portal (Scan) -->
+      <a-cylinder id="port-blue" class="clickable s3-portal" data-click="1" data-orig-color="#0044cc"
+        portal-click hover-fx
+        position="-1.3 1.1 -3.2" radius="0.3" height="0.12" rotation="90 0 0"
+        material="color:#0044cc; emissive:#0044cc; emissiveIntensity:0.4">
+      </a-cylinder>
+      <a-text value="BLUE\n(Scan)" position="-1.3 0.6 -3.2" align="center" color="#48f" width="2"></a-text>
+
+      <!-- YELLOW portal (Decide) -->
+      <a-cylinder id="port-yellow" class="clickable s3-portal" data-click="1" data-orig-color="#ccaa00"
+        portal-click hover-fx
+        position="0 1.1 -3.2" radius="0.3" height="0.12" rotation="90 0 0"
+        material="color:#ccaa00; emissive:#ccaa00; emissiveIntensity:0.4">
+      </a-cylinder>
+      <a-text value="YELLOW\n(Decide)" position="0 0.6 -3.2" align="center" color="#fa0" width="2"></a-text>
+
+      <!-- RED portal (Store) -->
+      <a-cylinder id="port-red" class="clickable s3-portal" data-click="1" data-orig-color="#cc0000"
+        portal-click hover-fx
+        position="1.3 1.1 -3.2" radius="0.3" height="0.12" rotation="90 0 0"
+        material="color:#cc0000; emissive:#cc0000; emissiveIntensity:0.4">
+      </a-cylinder>
+      <a-text value="RED\n(Store)" position="1.3 0.6 -3.2" align="center" color="#f55" width="2"></a-text>
+    </a-entity>
+
+
+    <!-- ================================================================ -->
+    <!-- ====================== STAGE 4: TESTING ======================== -->
+    <!-- ================================================================ -->
+    <a-entity id="stage-4" visible="false" position="0 -100 0">
+
+      <!-- Test display panel -->
+      <a-plane position="0 2.5 -4" width="4" height="0.8"
+        material="color:#080818; opacity:0.9; shader:flat"></a-plane>
+      <a-text value="SYSTEM DIAGNOSTICS" position="0 2.7 -3.9"
+        align="center" color="#0ff" width="3.5"></a-text>
+      <a-text value="Testing cargo sorting pipeline..." position="0 2.3 -3.9"
+        align="center" color="#888" width="3"></a-text>
+
+      <!-- 3 Test item indicators -->
+      <a-box id="test-item-1" position="-1.5 1.5 -4" width="0.8" height="0.8" depth="0.15"
+        material="color:#555; emissive:#555; emissiveIntensity:0.1">
+        <a-text value="Item 1\nStandard" align="center" position="0 0 0.08" width="2.5" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="test-item-2" position="0 1.5 -4" width="0.8" height="0.8" depth="0.15"
+        material="color:#555; emissive:#555; emissiveIntensity:0.1">
+        <a-text value="Item 2\nHeavy" align="center" position="0 0 0.08" width="2.5" color="#fff"></a-text>
+      </a-box>
+
+      <a-box id="test-item-3" position="1.5 1.5 -4" width="0.8" height="0.8" depth="0.15"
+        material="color:#555; emissive:#555; emissiveIntensity:0.1">
+        <a-text value="Item 3\n???" align="center" position="0 0 0.08" width="2.5" color="#fff"></a-text>
+      </a-box>
+
+      <!-- RUN TEST button -->
+      <a-box id="run-test-btn" class="clickable" data-click="1"
+        run-test hover-fx
+        position="0 0.5 -3" width="1.8" height="0.5" depth="0.15"
+        material="color:#ff6600; emissive:#ff6600; emissiveIntensity:0.4"
+        animation="property:scale; from:1 1 1; to:1.03 1.03 1.03; dir:alternate; dur:600; loop:true; easing:easeInOutSine">
+        <a-text value="RUN TEST" align="center" position="0 0 0.08" width="4" color="#fff"></a-text>
+      </a-box>
+
+      <!-- DEBUG PANEL (hidden until bug triggers) -->
+      <a-entity id="debug-panel" visible="false" position="0 0 0">
+        <a-plane position="0 0.5 -2.5" width="4" height="1.5"
+          material="color:#1a0000; opacity:0.9; shader:flat"></a-plane>
+        <a-text value="DEBUG: Select the correct fix" position="0 1.1 -2.4"
+          align="center" color="#f55" width="3"></a-text>
+
+        <!-- Wrong fix 1 -->
+        <a-box class="clickable" data-click="1" debug-fix="correct:false" hover-fx
+          position="-1.3 0.5 -2.4" width="1" height="0.4" depth="0.1"
+          material="color:#444; emissive:#444; emissiveIntensity:0.2">
+          <a-text value="Ignore\nError" align="center" position="0 0 0.06" width="2.5" color="#f88"></a-text>
+        </a-box>
+
+        <!-- Correct fix -->
+        <a-box class="clickable" data-click="1" debug-fix="correct:true" hover-fx
+          position="0 0.5 -2.4" width="1.2" height="0.4" depth="0.1"
+          material="color:#444; emissive:#444; emissiveIntensity:0.2">
+          <a-text value="Add Error\nHandling" align="center" position="0 0 0.06" width="2.5" color="#fff"></a-text>
+        </a-box>
+
+        <!-- Wrong fix 2 -->
+        <a-box class="clickable" data-click="1" debug-fix="correct:false" hover-fx
+          position="1.3 0.5 -2.4" width="1" height="0.4" depth="0.1"
+          material="color:#444; emissive:#444; emissiveIntensity:0.2">
+          <a-text value="Restart\nSystem" align="center" position="0 0 0.06" width="2.5" color="#f88"></a-text>
+        </a-box>
+      </a-entity>
+    </a-entity>
+
+
+    <!-- ================================================================ -->
+    <!-- ========================= WIN OVERLAY ========================== -->
+    <!-- ================================================================ -->
+    <a-entity id="overlay-win" visible="false" position="0 -100 0">
+      <a-entity position="0 2.2 -3.5">
+        <a-plane width="4.2" height="2.2" material="color:#001a00; opacity:0.92; shader:flat"></a-plane>
+        <a-plane width="4.25" height="2.25" position="0 0 -0.01"
+          material="color:#50fa7b; opacity:0.5; shader:flat"></a-plane>
+        <a-text align="center" position="0 0.15 0.01" width="3.5" color="#50fa7b"
+          value="SYSTEM RESTORED!\n\nSmart Cargo System: ONLINE\n\nIT Process Completed:\n1. Analysis ......... OK\n2. Planning ......... OK\n3. Implementation ... OK\n4. Testing .......... OK"></a-text>
+      </a-entity>
+
+      <!-- Restart button -->
+      <a-box class="clickable" data-click="1" restart-btn hover-fx
+        position="0 0.7 -3" width="1.2" height="0.4" depth="0.1"
+        material="color:#333; emissive:#50fa7b; emissiveIntensity:0.4">
+        <a-text value="PLAY AGAIN" align="center" position="0 0 0.06" width="3" color="#50fa7b"></a-text>
+      </a-box>
+
+      <!-- Decorative green ring -->
+      <a-torus position="0 1.8 -4.5" radius="2" radius-tubular="0.02"
+        material="color:#50fa7b; emissive:#50fa7b; emissiveIntensity:0.8; shader:flat"
+        animation="property:rotation; to:0 360 0; dur:6000; loop:true; easing:linear"></a-torus>
+    </a-entity>
+
+  </a-scene>
+</body>
+</html>
